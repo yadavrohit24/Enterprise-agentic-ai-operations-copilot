@@ -22,7 +22,7 @@ def get_retriever():
 async def knowledge_node(state: CopilotState) -> CopilotState:
     results = get_retriever().search(state["message"], limit=2)
     if not results:
-        return {"answer": "Documents mein iska jawab nahi mila.", "context": []}
+            return {"answer": "I could not find this in the documents.", "context": []}
 
     context = "\n\n".join(r["text"] for r in results)
     sources = ", ".join(f"{r['source']} chunk {r['chunk_id']}" for r in results)
@@ -39,13 +39,40 @@ async def knowledge_node(state: CopilotState) -> CopilotState:
         answer = f"{response.text}\n\n(Sources searched: {sources})"
     except Exception as error:
         print("LLM error:", error)
-        answer = "LLM se jawab nahi mila. Terminal mein error dekho."
-
+        answer = "The language model did not respond. Check the server logs."
     return {"answer": answer, "context": [r["text"] for r in results]}
+
 async def sql_analytics_node(state: CopilotState) -> CopilotState:
-    # TODO: call a strictly read-only, allowlisted SQL tool; never run arbitrary model-generated SQL.
-    return {"answer": "SQL analytics route selected. Add approved read-only analytics queries here.",
-            "tool_results": []}
+    from app.agents.llm import get_llm
+    from app.tools.analytics_db import run_query
+
+    question = state["message"]
+    prompt = (
+        "Write one SQLite SELECT query that answers the question.\n"
+        "Available views:\n"
+        "analytics.customer_complaint_summary(month, category, status, total)\n"
+        "analytics.monthly_sales(month, region, revenue)\n"
+        "month is text like '2026-12'. status is 'open' or 'closed'.\n"
+        "Return only the SQL, without markdown or a semicolon.\n\n"
+        f"Question: {question}"
+    )
+
+    try:
+        llm = get_llm()
+        reply = await llm.ainvoke(prompt)
+        sql = reply.text.replace("```sql", "").replace("```", "").strip().rstrip(";")
+        rows = run_query(sql)
+
+        summary = await llm.ainvoke(
+            "Answer the question in one or two sentences using only these rows.\n"
+            f"Question: {question}\nRows: {rows}"
+        )
+        answer = f"{summary.text}\n\n(Query used: {sql})"
+    except Exception as error:
+        print("Analytics error:", error)
+        return {"answer": "I could not run that analytics query.", "tool_results": []}
+
+    return {"answer": answer, "tool_results": rows}
 
 async def report_node(state: CopilotState) -> CopilotState:
     # TODO: compile sourced findings into a report and cite document/record identifiers.

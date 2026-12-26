@@ -9,3 +9,4 @@ __pycache__/
 data/raw/*
 !data/raw/.gitkeep
 !data/raw/leave_policy.txt
+data/analytics.db
