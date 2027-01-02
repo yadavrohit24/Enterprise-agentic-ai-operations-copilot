@@ -1,13 +1,37 @@
 from app.agents.state import CopilotState
-def route_request(state: CopilotState) -> CopilotState:
-    """Simple baseline router; replace with structured LLM routing + policy checks."""
-    text = state["message"].lower()
-    if any(word in text for word in ["complaint", "sales", "revenue", "database", "sql", "customer"]):
-        route = "sql_analytics"
-    elif any(word in text for word in ["report", "compare", "summarize", "summary"]):
-        route = "report"
-    else:
-        route = "knowledge"
+ROUTES = ("knowledge", "sql_analytics", "report")
+
+
+def keyword_route(message: str) -> str:
+    """Fallback used when the language model is unavailable."""
+    text = message.lower()
+    if any(word in text for word in ["complaint", "sales", "revenue", "database", "sql"]):
+        return "sql_analytics"
+    if any(word in text for word in ["report", "compare", "summarize", "summary"]):
+        return "report"
+    return "knowledge"
+
+
+async def route_request(state: CopilotState) -> CopilotState:
+    from app.agents.llm import get_llm
+
+    prompt = (
+        "Pick the agent for this request.\n"
+        "knowledge: company policies and documents\n"
+        "sql_analytics: numbers about complaints, sales or revenue\n"
+        "report: the user asks for a written report or summary\n"
+        "Reply with only the agent name.\n\n"
+        f"Request: {state['message']}"
+    )
+    try:
+        reply = await get_llm().ainvoke(prompt)
+        route = reply.text.strip().lower()
+    except Exception as error:
+        print("Router error:", error)
+        route = ""
+
+    if route not in ROUTES:
+        route = keyword_route(state["message"])
     return {"route": route}
 
 _retriever = None
@@ -53,6 +77,7 @@ async def sql_analytics_node(state: CopilotState) -> CopilotState:
         "analytics.customer_complaint_summary(month, category, status, total)\n"
         "analytics.monthly_sales(month, region, revenue)\n"
         "month is text like '2026-12'. status is 'open' or 'closed'.\n"
+        "Always select the numbers used for ranking or filtering too.\n"
         "Return only the SQL, without markdown or a semicolon.\n\n"
         f"Question: {question}"
     )
@@ -64,8 +89,9 @@ async def sql_analytics_node(state: CopilotState) -> CopilotState:
         rows = run_query(sql)
 
         summary = await llm.ainvoke(
-            "Answer the question in one or two sentences using only these rows.\n"
-            f"Question: {question}\nRows: {rows}"
+            "The rows below are the result of running the SQL for this question.\n"
+            "Answer in one or two sentences, using only this result.\n"
+            f"Question: {question}\nSQL: {sql}\nRows: {rows}"
         )
         answer = f"{summary.text}\n\n(Query used: {sql})"
     except Exception as error:
